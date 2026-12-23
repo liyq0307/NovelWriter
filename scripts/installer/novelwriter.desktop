@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NovelWriter
+Name[zh_CN]=NovelWriter
+Comment=本地小说创作平台
+Comment[zh_CN]=本地小说创作平台
+Exec=/opt/novelwriter/start.sh
+Icon=novelwriter
+Terminal=false
+Categories=Office;WordProcessor;
+StartupNotify=false

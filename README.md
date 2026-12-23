@@ -102,6 +102,30 @@ npm run build    # 构建 client/dist
 npm start        # 打开 http://127.0.0.1:4680
 ```
 
+### GitHub 自动打包与发布
+
+推送 `main` 分支、手动触发（Actions → Build & Release → Run workflow）或推送 `v*` 标签时，GitHub Actions 会自动构建并打包各平台分发包，每个平台同时提供**便携版**与**安装版**。分发包内置 Node 运行时，使用者无需自行安装 Node.js：
+
+| 平台 | 便携版 | 安装版 |
+| --- | --- | --- |
+| macOS（Arm64） | `NovelWriter-<版本>-macOS-arm64-portable.zip` | `NovelWriter-<版本>-macOS-arm64-setup.dmg` |
+| macOS（Intel x64） | `NovelWriter-<版本>-macOS-x64-portable.zip` | `NovelWriter-<版本>-macOS-x64-setup.dmg` |
+| Linux（x64） | `NovelWriter-<版本>-Linux-x64-portable.tar.gz` | `NovelWriter-<版本>-Linux-x64-setup.deb` / `.rpm` |
+| Linux（arm64） | `NovelWriter-<版本>-Linux-arm64-portable.tar.gz` | `NovelWriter-<版本>-Linux-arm64-setup.deb` / `.rpm` |
+| Windows（x64） | `NovelWriter-<版本>-Windows-x64-portable.zip` | `NovelWriter-<版本>-Windows-x64-setup.exe` |
+
+- 非标签构建的产物在 Actions 运行记录的 **Artifacts** 中下载；推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）会自动创建 GitHub Release 并上传全部产物。
+- **macOS 安装版（`.dmg`）**：打开后将 `NovelWriter.app` 拖入「应用程序」。应用为本地 ad-hoc 签名、未经 Apple 公证，首次打开若提示无法验证开发者，请右键「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/NovelWriter.app`。**便携版（`.zip`）**：解压后把 `NovelWriter.app` 放到任意目录，双击即可运行。启动后自动打开浏览器，数据保存在 `~/Library/Application Support/NovelWriter/data/`。
+- **Linux 安装版**：`sudo dpkg -i NovelWriter-*-Linux-*-setup.deb`（Debian / Ubuntu）或 `sudo dnf install ./NovelWriter-*-Linux-*-setup.rpm`（Fedora / RHEL），安装后从应用菜单启动 `NovelWriter`，或执行 `novelwriter`；数据保存在 `${XDG_DATA_HOME:-~/.local/share}/NovelWriter/data/`。**便携版**：解压后运行 `./start.sh`。
+- **Windows 安装版（`.exe`）**：按用户级安装（无需管理员权限），自动创建桌面与开始菜单快捷方式，并在系统「应用和功能」中注册卸载程序，卸载时保留用户数据。**便携版（`.zip`）**：解压后运行 `start.bat`；数据保存在 `%APPDATA%\NovelWriter\data\`。
+- 本地可复现应用目录组装（需先 `npm run build` 并安装服务端生产依赖；`.dmg` / `.deb` / `.rpm` / `.exe` 安装包由工作流在对应系统上用 `hdiutil`、`nfpm`、`NSIS` 生成）：
+
+```bash
+npm run build
+npm --prefix server ci --omit=dev
+node scripts/package.mjs --platform darwin --arch arm64 --out release
+```
+
 ### 环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -158,7 +182,9 @@ NovelWriter/
 ├─ scripts/
 │  ├─ dev.mjs              # 前后端联调启动器（服务端 --watch）
 │  ├─ smoke.mjs            # 全链路冒烟测试（Mock 模式，隔离临时库，62 项断言）
-│  └─ ui-check.mjs         # Edge 无头 UI 验证（截图输出到 docs/ui/）
+│  ├─ ui-check.mjs         # Edge 无头 UI 验证（截图输出到 docs/ui/）
+│  ├─ package.mjs          # 分发包组装（内置 Node 运行时 + 平台启动器）
+│  └─ installer/           # 安装版资源：NSIS 脚本、nfpm 模板、Linux 桌面入口与图标
 ├─ server/                 # Express 5 + node:sqlite（零原生依赖）
 │  └─ src/
 │     ├─ index.js          # 应用入口（生产模式托管 client/dist）

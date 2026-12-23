@@ -1,6 +1,7 @@
 # 依赖与构建产物
 node_modules/
 dist/
+release/
 
 # 运行时数据（含 SQLite 数据库 —— API Key 就存在这里，绝不入库）
 data/

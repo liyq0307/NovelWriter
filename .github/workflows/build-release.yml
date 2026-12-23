@@ -1,0 +1,188 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+            label: macOS-arm64
+          - os: macos-15-intel
+            platform: darwin
+            arch: x64
+            label: macOS-x64
+          - os: ubuntu-latest
+            platform: linux
+            arch: x64
+            label: Linux-x64
+          - os: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+            label: Linux-arm64
+          - os: windows-latest
+            platform: win32
+            arch: x64
+            label: Windows-x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            server/package-lock.json
+
+      - name: Install & build client
+        run: |
+          npm ci --prefix client
+          npm run build --prefix client
+
+      - name: Install server (production)
+        run: npm ci --prefix server --omit=dev
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "Bundle version: ${VERSION}"
+
+      - name: Assemble app package
+        shell: bash
+        run: |
+          NODE_BIN=$(node -p "process.execPath")
+          node scripts/package.mjs \
+            --platform "${{ matrix.platform }}" \
+            --arch "${{ matrix.arch }}" \
+            --version "${VERSION}" \
+            --out release \
+            --node "${NODE_BIN}"
+
+      - name: Build portable & installer (macOS)
+        if: matrix.platform == 'darwin'
+        shell: bash
+        run: |
+          APP="release/NovelWriter.app"
+          codesign --force --deep --sign - "$APP"
+
+          STAGE="release/dmg-root"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -R "$APP" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "NovelWriter" -srcfolder "$STAGE" -ov -format UDZO \
+            "release/NovelWriter-${VERSION}-${{ matrix.label }}-setup.dmg"
+          rm -rf "$STAGE"
+
+          ditto -c -k --keepParent "$APP" \
+            "release/NovelWriter-${VERSION}-${{ matrix.label }}-portable.zip"
+          rm -rf "$APP"
+          ls -lh release
+
+      - name: Install nFPM
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          NFPM_VERSION="2.49.2"
+          case "$(uname -m)" in
+            x86_64) NFPM_ASSET_ARCH=x86_64 ;;
+            aarch64|arm64) NFPM_ASSET_ARCH=arm64 ;;
+            *) echo "unsupported runner arch: $(uname -m)"; exit 1 ;;
+          esac
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_${NFPM_ASSET_ARCH}.tar.gz" -o /tmp/nfpm.tar.gz
+          tar -xzf /tmp/nfpm.tar.gz -C /tmp nfpm
+          sudo install -m 755 /tmp/nfpm /usr/local/bin/nfpm
+          nfpm --version
+
+      - name: Build portable & installers (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          PKG_DIR="${PWD}/release/NovelWriter-linux-${{ matrix.arch }}"
+          tar -C release -czf "release/NovelWriter-${VERSION}-${{ matrix.label }}-portable.tar.gz" \
+            "NovelWriter-linux-${{ matrix.arch }}"
+
+          if [[ "${{ matrix.arch }}" == "arm64" ]]; then NFPM_ARCH=arm64; else NFPM_ARCH=amd64; fi
+          sed \
+            -e "s|@VERSION@|${VERSION}|g" \
+            -e "s|@NFPM_ARCH@|${NFPM_ARCH}|g" \
+            -e "s|@ROOT@|${PWD}|g" \
+            -e "s|@PKG_DIR@|${PKG_DIR}|g" \
+            scripts/installer/nfpm.yaml.tmpl > release/nfpm.yaml
+
+          chmod +x scripts/installer/linux-postinstall.sh
+          nfpm package --config release/nfpm.yaml --packager deb \
+            --target "release/NovelWriter-${VERSION}-${{ matrix.label }}-setup.deb"
+          nfpm package --config release/nfpm.yaml --packager rpm \
+            --target "release/NovelWriter-${VERSION}-${{ matrix.label }}-setup.rpm"
+
+          rm -rf "$PKG_DIR" release/nfpm.yaml
+          ls -lh release
+
+      - name: Build portable & installer (Windows)
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD 'release\NovelWriter-win32-x64'
+          $portable = Join-Path $PWD "release\NovelWriter-$env:VERSION-Windows-x64-portable.zip"
+          $setup = Join-Path $PWD "release\NovelWriter-$env:VERSION-Windows-x64-setup.exe"
+
+          Compress-Archive -Path $stage -DestinationPath $portable -Force
+
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $makensis) {
+            $candidates = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:ProgramFiles\NSIS\makensis.exe")
+            $makensis = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          }
+
+          & $makensis "/DAPP_VERSION=$env:VERSION" "/DSTAGE_DIR=$stage" "/DOUT_FILE=$setup" "scripts\installer\novelwriter.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Remove-Item -Recurse -Force $stage
+          Get-ChildItem release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NovelWriter-${{ matrix.label }}
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
